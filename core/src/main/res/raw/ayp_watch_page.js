@@ -42,6 +42,35 @@
   var pendingRate = 0;
   var lastTimeSentAt = 0;
   var lastDuration = 0;
+  // m.youtube.com autoplays muted when there is no user gesture (it shows a "tap to unmute" button,
+  // which the CSS above hides). Keep sound on unless the app itself asked to mute.
+  var appMuted = false;
+  var lastUnmuteAt = 0;
+
+  function presetVolume() {
+    try {
+      var now = Date.now();
+      var data = JSON.stringify({ volume: 100, muted: false });
+      var entry = JSON.stringify({ data: data, expiration: now + 2592000000, creation: now });
+      localStorage.setItem('yt-player-volume', entry);
+      sessionStorage.setItem('yt-player-volume', JSON.stringify({ data: data, creation: now }));
+    } catch (e) {}
+  }
+  presetVolume();
+
+  function ensureSound() {
+    if (appMuted || !video) return;
+    var player = document.getElementById('movie_player');
+    var playerMuted = false;
+    try { playerMuted = !!(player && player.isMuted && player.isMuted()); } catch (e) {}
+    if (!video.muted && !playerMuted && video.volume > 0) return;
+    var now = Date.now();
+    if (now - lastUnmuteAt < 500) return;
+    lastUnmuteAt = now;
+    try { if (player && player.unMute) player.unMute(); } catch (e) {}
+    try { if (player && player.setVolume) player.setVolume(100); } catch (e) {}
+    try { video.muted = false; if (video.volume === 0) video.volume = 1; } catch (e) {}
+  }
 
   function sendDuration(d) {
     if (!isFinite(d) || d <= 0 || Math.abs(d - lastDuration) < 0.5) return;
@@ -71,6 +100,7 @@
 
   function attach(v) {
     video = v;
+    v.addEventListener('volumechange', function () { ensureSound(); });
     if (!isAd() && !v.paused && v.readyState >= 3) state('PLAYING');
     v.addEventListener('playing', function () {
       if (adShowing) return;
@@ -104,6 +134,7 @@
     addStyle();
     var v = document.querySelector('#movie_player video.html5-main-video') || document.querySelector('video');
     if (v && v !== video) attach(v);
+    if (video && !video.paused) ensureSound();
 
     var ad = isAd();
     if (ad !== adShowing) {
@@ -131,11 +162,11 @@
     playVideo: function () { if (video) { try { video.play(); } catch (e) {} } },
     pauseVideo: function () { if (video) video.pause(); },
     seekTo: function (s) { if (video && !adShowing) video.currentTime = s; },
-    mute: function () { if (video) video.muted = true; },
-    unMute: function () { if (video) video.muted = false; },
+    mute: function () { appMuted = true; if (video) video.muted = true; },
+    unMute: function () { appMuted = false; ensureSound(); },
     setVolume: function (p) { if (video) video.volume = Math.max(0, Math.min(1, p / 100)); },
     getMuteValue: function (id) {
-      try { window.YouTubePlayerCallbacks.sendBooleanValue(id, !!(video && video.muted)); } catch (e) {}
+      try { window.YouTubePlayerCallbacks.sendBooleanValue(id, appMuted); } catch (e) {}
     },
     setPlaybackRate: function (r) {
       pendingRate = r;
