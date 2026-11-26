@@ -268,18 +268,34 @@
       } catch (e) {}
     }
 
+    // Quality is handled by ayp_quality_frame.js, injected into the YouTube frame.
+    var desiredQuality = 'auto';
+
     function setPlaybackQuality(quality) {
-      try {
-        if (!player) return;
-        if (!quality || quality === 'default' || quality === 'auto') {
-          if (player.setPlaybackQualityRange) player.setPlaybackQualityRange('small', 'highres');
-          if (player.setPlaybackQuality) player.setPlaybackQuality('default');
-        } else {
-          if (player.setPlaybackQualityRange) player.setPlaybackQualityRange(quality, quality);
-          if (player.setPlaybackQuality) player.setPlaybackQuality(quality);
-        }
-      } catch (e) {}
+      desiredQuality = !quality || quality === 'default' ? 'auto' : quality;
+      sendQualityToFrame();
     }
+
+    function sendQualityToFrame() {
+      var iframe = document.querySelector('iframe');
+      if (iframe && iframe.contentWindow) {
+        iframe.contentWindow.postMessage({ ayp: 'setQuality', quality: desiredQuality }, '*');
+      }
+    }
+
+    window.addEventListener('message', function(event) {
+      var iframe = document.querySelector('iframe');
+      if (!iframe || event.source !== iframe.contentWindow) return;
+      if (!/^https:\/\/www\.youtube(-nocookie)?\.com$/.test(event.origin)) return;
+
+      var data = event.data;
+      if (!data) return;
+      if (data.ayp === 'qualityFrameReady') {
+        sendQualityToFrame();
+      } else if (data.ayp === 'qualityState') {
+        YouTubePlayerBridge.sendAvailableQualities(JSON.stringify(data.qualities), String(data.active || ''));
+      }
+    });
 
     function nextVideo() {
       player.nextVideo();

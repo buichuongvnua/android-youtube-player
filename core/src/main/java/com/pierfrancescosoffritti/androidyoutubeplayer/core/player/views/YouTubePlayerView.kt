@@ -10,6 +10,7 @@ import androidx.annotation.LayoutRes
 import androidx.lifecycle.*
 import com.pierfrancescosoffritti.androidyoutubeplayer.R
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.EmbedFallbackListener
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.*
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.utils.loadOrCueVideo
@@ -198,6 +199,17 @@ class YouTubePlayerView(
    * Don't use this method if you want to publish your app on the PlayStore. Background playback is against YouTube terms of service.
    */
   fun enableBackgroundPlayback(enable: Boolean) = legacyTubePlayerView.enableBackgroundPlayback(enable)
+
+  /**
+   * When a video cannot play embedded (errors 101 / 150 / 153), try once on YouTube's mobile watch
+   * page before reporting the error. Off by default.
+   */
+  @JvmOverloads
+  fun setEmbedFallback(
+    enabled: Boolean,
+    timeoutMs: Long = WatchPageFallback.DEFAULT_TIMEOUT_MS,
+    listener: EmbedFallbackListener? = null
+  ) = legacyTubePlayerView.setEmbedFallback(enabled, timeoutMs, listener)
 
   override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
     when (event) {

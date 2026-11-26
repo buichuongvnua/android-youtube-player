@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import androidx.annotation.LayoutRes
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.EmbedFallbackListener
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.AbstractYouTubePlayerListener
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.FullscreenListener
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.YouTubePlayerCallback
@@ -204,6 +205,9 @@ internal class LegacyYouTubePlayerView(
   /**
    * Don't use this method if you want to publish your app on the PlayStore. Background playback is against YouTube terms of service.
    */
+  fun setEmbedFallback(enabled: Boolean, timeoutMs: Long, listener: EmbedFallbackListener?) =
+    webViewYouTubePlayer.setEmbedFallback(enabled, timeoutMs, listener)
+
   fun enableBackgroundPlayback(enable: Boolean) {
     webViewYouTubePlayer.isBackgroundPlaybackEnabled = enable
   }

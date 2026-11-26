@@ -30,6 +30,8 @@ ext.versions = [
         androidxMediarouter             : '1.8.1',
         androidxLifecycleRuntime        : '2.9.4',
         androidxActivityCompose         : '1.11.0',
+        // 1.13+ may raise minSdk above the library's minSdk
+        androidxWebkit                  : '1.12.1',
 
         // Google Play
         googlePlayServicesCastFramework : '21.3.0',

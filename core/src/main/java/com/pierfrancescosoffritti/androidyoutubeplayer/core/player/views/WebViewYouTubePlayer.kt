@@ -15,12 +15,15 @@ import android.webkit.WebViewClient
 import android.view.ViewGroup
 import androidx.annotation.GuardedBy
 import androidx.annotation.VisibleForTesting
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.pierfrancescosoffritti.androidyoutubeplayer.R
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.BooleanProvider
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayerBridge
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayerCallbacks
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.EmbedFallbackListener
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.FullscreenListener
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.YouTubePlayerListener
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.options.IFramePlayerOptions
@@ -40,8 +43,19 @@ private class YouTubePlayerImpl(
   @GuardedBy("lock")
   private val listeners = mutableSetOf<YouTubePlayerListener>()
 
-  override fun loadVideo(videoId: String, startSeconds: Float) = webView.invoke("loadVideo", videoId, startSeconds)
-  override fun cueVideo(videoId: String, startSeconds: Float) = webView.invoke("cueVideo", videoId, startSeconds)
+  override fun loadVideo(videoId: String, startSeconds: Float) {
+    onLoadRequested(videoId, startSeconds)
+    webView.invoke("loadVideo", videoId, startSeconds)
+  }
+  override fun cueVideo(videoId: String, startSeconds: Float) {
+    onLoadRequested(videoId, startSeconds)
+    webView.invoke("cueVideo", videoId, startSeconds)
+  }
+
+  /** A new video leaves the watch-page fallback (if any) and resets its one-try budget. */
+  private fun onLoadRequested(videoId: String, startSeconds: Float) {
+    mainThread.post { (webView as? WebViewYouTubePlayer)?.onLoadRequested(videoId, startSeconds) }
+  }
   override fun play() = webView.invoke("playVideo")
   override fun pause() = webView.invoke("pauseVideo")
   override fun nextVideo() = webView.invoke("nextVideo")
@@ -82,7 +96,13 @@ private class YouTubePlayerImpl(
         it.toString()
       }
     }
-    mainThread.post { loadUrl("javascript:$function(${stringArgs.joinToString(",")})") }
+    val call = "$function(${stringArgs.joinToString(",")})"
+    mainThread.post {
+      // While the watch-page fallback is up, player calls go to it instead of the iframe.
+      val routed = function != "loadVideo" && function != "cueVideo" &&
+        (this as? WebViewYouTubePlayer)?.dispatchToFallback(call) == true
+      if (!routed) loadUrl("javascript:$call")
+    }
   }
 }
 
@@ -114,8 +134,27 @@ internal class WebViewYouTubePlayer constructor(
 
   private val youTubePlayerBridge = YouTubePlayerBridge(this)
 
+  private val watchPageFallback = WatchPageFallback(this, youTubePlayerBridge, youTubePlayerCallbacks) { error ->
+    _youTubePlayer.getListeners().forEach { it.onError(_youTubePlayer, error) }
+  }
+
+  /** See [WatchPageFallback]. Off by default. */
+  internal fun setEmbedFallback(enabled: Boolean, timeoutMs: Long, listener: EmbedFallbackListener?) {
+    watchPageFallback.enabled = enabled
+    watchPageFallback.timeoutMs = timeoutMs.coerceIn(5_000L, 60_000L)
+    watchPageFallback.listener = listener
+  }
+
+  internal fun onLoadRequested(videoId: String, startSeconds: Float) =
+    watchPageFallback.onLoadRequested(videoId, startSeconds)
+
+  internal fun dispatchToFallback(call: String): Boolean = watchPageFallback.dispatch(call)
+
+  override fun interceptError(error: PlayerConstants.PlayerError): Boolean = watchPageFallback.maybeHandle(error)
+
   internal fun initialize(initListener: (YouTubePlayer) -> Unit, playerOptions: IFramePlayerOptions?, videoId: String?) {
     youTubePlayerInitListener = initListener
+    if (videoId != null) watchPageFallback.onLoadRequested(videoId, 0f)
     initWebView(playerOptions ?: IFramePlayerOptions.getDefault(context), videoId)
   }
 
@@ -126,6 +165,7 @@ internal class WebViewYouTubePlayer constructor(
   fun removeListener(listener: YouTubePlayerListener) = _youTubePlayer.removeListener(listener)
 
   override fun destroy() {
+    watchPageFallback.close()
     _youTubePlayer.release()
     super.destroy()
   }
@@ -145,6 +185,8 @@ internal class WebViewYouTubePlayer constructor(
       .replace("<<injectedVideoId>>", if (videoId != null) { "'$videoId'" } else { "undefined" })
       .replace("<<injectedPlayerVars>>", playerOptions.toString())
 
+    // must be registered before the page is loaded
+    injectQualityScript()
     loadDataWithBaseURL(playerOptions.getOrigin(), htmlPage, "text/html", "utf-8", null)
 
     webViewClient = object : WebViewClient() {
@@ -174,6 +216,16 @@ internal class WebViewYouTubePlayer constructor(
         return result ?: Bitmap.createBitmap(1, 1, Bitmap.Config.RGB_565)
       }
     }
+  }
+
+  private fun injectQualityScript() {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+
+    WebViewCompat.addDocumentStartJavaScript(
+      this,
+      readHTMLFromUTF8File(resources.openRawResource(R.raw.ayp_quality_frame)),
+      setOf("https://www.youtube.com", "https://www.youtube-nocookie.com")
+    )
   }
 
   override fun onWindowVisibilityChanged(visibility: Int) {

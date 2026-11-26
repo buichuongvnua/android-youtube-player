@@ -1,6 +1,7 @@
 package com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners
 
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.VideoQuality
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
 
 interface YouTubePlayerListener {
@@ -63,4 +64,16 @@ interface YouTubePlayerListener {
   fun onVideoId(youTubePlayer: YouTubePlayer, videoId: String)
 
   fun onApiChange(youTubePlayer: YouTubePlayer)
+
+  /**
+   * Called when the qualities supported by the current video, or the quality being played, change.
+   * Never called if the device WebView can't run scripts inside the player frame.
+   * @param qualities supported qualities, highest first. Empty while a video is loading.
+   * @param activeQuality key of the quality being played, empty if unknown.
+   */
+  fun onAvailableQualitiesChange(
+    youTubePlayer: YouTubePlayer,
+    qualities: List<VideoQuality>,
+    activeQuality: String
+  ) {}
 }

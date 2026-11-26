@@ -29,6 +29,7 @@ dependencies {
   androidTestImplementation "androidx.test.espresso:espresso-core:$versions.espressoCore"
 
   api "androidx.lifecycle:lifecycle-runtime-ktx:$versions.androidxLifecycleRuntime"
+  implementation "androidx.webkit:webkit:$versions.androidxWebkit"
 }
 
 ext {

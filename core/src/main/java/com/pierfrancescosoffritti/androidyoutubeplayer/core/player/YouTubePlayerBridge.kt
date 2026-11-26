@@ -6,7 +6,8 @@ import android.text.TextUtils
 import android.webkit.JavascriptInterface
 import androidx.annotation.RestrictTo
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.listeners.YouTubePlayerListener
-
+import org.json.JSONArray
+import org.json.JSONException
 
 /**
  * Bridge used for Javascript-Java communication.
@@ -54,6 +55,9 @@ class YouTubePlayerBridge(private val youTubePlayerOwner: YouTubePlayerBridgeCal
     val listeners: Collection<YouTubePlayerListener>
     fun getInstance(): YouTubePlayer
     fun onYouTubeIFrameAPIReady()
+
+    /** Return true to hold the error back (e.g. while a fallback tries another way to play). */
+    fun interceptError(error: PlayerConstants.PlayerError): Boolean = false
   }
 
   @JavascriptInterface
@@ -83,6 +87,26 @@ class YouTubePlayerBridge(private val youTubePlayerOwner: YouTubePlayerBridgeCal
   }
 
   @JavascriptInterface
+  fun sendAvailableQualities(qualitiesJson: String, activeQuality: String) {
+    val qualities = try {
+      val array = JSONArray(qualitiesJson)
+      List(array.length()) {
+        val item = array.getJSONObject(it)
+        VideoQuality(item.getString("key"), item.getString("label"))
+      }
+    } catch (e: JSONException) {
+      e.printStackTrace()
+      return
+    }
+
+    mainThreadHandler.post {
+      youTubePlayerOwner.listeners.forEach {
+        it.onAvailableQualitiesChange(youTubePlayerOwner.getInstance(), qualities, activeQuality)
+      }
+    }
+  }
+
+  @JavascriptInterface
   fun sendPlaybackRateChange(rate: String) {
     val playbackRate = parsePlaybackRate(rate)
 
@@ -96,6 +120,7 @@ class YouTubePlayerBridge(private val youTubePlayerOwner: YouTubePlayerBridgeCal
     val playerError = parsePlayerError(error)
 
     mainThreadHandler.post {
+      if (youTubePlayerOwner.interceptError(playerError)) return@post
       youTubePlayerOwner.listeners.forEach { it.onError(youTubePlayerOwner.getInstance(), playerError) }
     }
   }
