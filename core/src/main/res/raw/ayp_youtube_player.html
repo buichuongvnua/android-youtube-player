@@ -138,7 +138,7 @@
           onPlaybackQualityChange: function(event) { YouTubePlayerBridge.sendPlaybackQualityChange(event.data) },
           onPlaybackRateChange: function(event) { YouTubePlayerBridge.sendPlaybackRateChange(event.data) },
           onError: function(error) { YouTubePlayerBridge.sendError(error.data) },
-          onApiChange: function(event) { YouTubePlayerBridge.sendApiChange() }
+          onApiChange: function(event) { enforceCaptionsOff(); YouTubePlayerBridge.sendApiChange() }
         },
         playerVars: <<injectedPlayerVars>>
       };
@@ -167,6 +167,7 @@
 
         case YT.PlayerState.PLAYING:
           sendStateChange(PLAYING);
+          enforceCaptionsOff();
           hideEndedOverlay();
 
           startSendCurrentTimeInterval();
@@ -322,7 +323,23 @@
       YouTubePlayerCallbacks.sendBooleanValue(requestId, isMuted);
     }
 
+    // Captions stay off unless the app turns them on. YouTube may load them by itself on a new
+    // video (e.g. when the audio language differs from hl), so this is re-applied on every
+    // API change / play while they are off.
+    var captionsEnabled = false;
+
+    function enforceCaptionsOff() {
+      if (captionsEnabled || !player) return;
+      try {
+        player.setOption('captions', 'track', {});
+        player.unloadModule('captions');
+        player.unloadModule('cc');
+      } catch (e) {
+      }
+    }
+
     function setClosedCaptionsEnabled(enabled) {
+      captionsEnabled = !!enabled;
       try {
         var style = document.getElementById('ayp-cc-style');
         if (!style) {

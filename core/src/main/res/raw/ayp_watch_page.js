@@ -21,6 +21,7 @@
     '#movie_player:not(.ad-showing) .ytp-unmute,' +
     '#movie_player:not(.ad-showing) .ytp-ce-element,' +
     '#movie_player:not(.ad-showing) .ytp-paid-content-overlay{display:none!important}';
+  var CC_OFF_CSS = '.ytp-caption-window-container,.caption-window,.ytp-caption-segment,.captions-text{display:none!important}';
 
   function addStyle() {
     if (document.getElementById('__ayp_style')) return;
@@ -45,6 +46,30 @@
   // m.youtube.com autoplays muted when there is no user gesture (it shows a "tap to unmute" button,
   // which the CSS above hides). Keep sound on unless the app itself asked to mute.
   var appMuted = false;
+  // Captions are off unless the app turns them on.
+  var ccEnabled = false;
+  var ccUnloadedFor = '';
+
+  function applyCaptions() {
+    var root = document.head || document.documentElement;
+    if (!root) return;
+    var s = document.getElementById('__ayp_cc');
+    if (!s) {
+      s = document.createElement('style');
+      s.id = '__ayp_cc';
+      root.appendChild(s);
+    }
+    var css = ccEnabled ? '' : CC_OFF_CSS;
+    if (s.textContent !== css) s.textContent = css;
+    if (ccEnabled || !video) return;
+    var player = document.getElementById('movie_player');
+    if (!player) return;
+    var key = (video.currentSrc || '') + '|' + location.search;
+    if (key === ccUnloadedFor) return;
+    ccUnloadedFor = key;
+    try { player.setOption && player.setOption('captions', 'track', {}); } catch (e) {}
+    try { player.unloadModule && player.unloadModule('captions'); } catch (e) {}
+  }
   var lastUnmuteAt = 0;
 
   function presetVolume() {
@@ -135,6 +160,7 @@
     var v = document.querySelector('#movie_player video.html5-main-video') || document.querySelector('video');
     if (v && v !== video) attach(v);
     if (video && !video.paused) ensureSound();
+    applyCaptions();
 
     var ad = isAd();
     if (ad !== adShowing) {
@@ -173,7 +199,15 @@
       if (video && !adShowing) { try { video.playbackRate = r; } catch (e) {} }
     },
     setPlaybackQuality: function () {},
-    setClosedCaptionsEnabled: function () {},
+    setClosedCaptionsEnabled: function (enabled) {
+      ccEnabled = !!enabled;
+      ccUnloadedFor = '';
+      applyCaptions();
+      if (ccEnabled) {
+        var player = document.getElementById('movie_player');
+        try { player && player.loadModule && player.loadModule('captions'); } catch (e) {}
+      }
+    },
     nextVideo: function () {},
     previousVideo: function () {},
     playVideoAt: function () {},
