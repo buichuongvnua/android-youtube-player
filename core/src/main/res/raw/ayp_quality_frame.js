@@ -31,8 +31,22 @@
     return qualities[qualities.length - 1].key;
   }
 
+  var reportedSize = '';
+
+  // Lets the app tell vertical videos apart; the IFrame API does not expose the video's size.
+  function reportVideoSize() {
+    var video = document.querySelector('video');
+    if (!video || !video.videoWidth || !video.videoHeight) return;
+    var size = video.videoWidth + 'x' + video.videoHeight;
+    if (size === reportedSize) return;
+    reportedSize = size;
+    window.parent.postMessage({ ayp: 'videoSize', width: video.videoWidth, height: video.videoHeight }, '*');
+  }
+
   function sync() {
     try {
+      reportVideoSize();
+
       var player = document.getElementById('movie_player');
       if (!player || !player.getAvailableQualityData) return;
 

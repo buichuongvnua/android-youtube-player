@@ -76,4 +76,10 @@ interface YouTubePlayerListener {
     qualities: List<VideoQuality>,
     activeQuality: String
   ) {}
+
+  /**
+   * Size of the playing video stream, reported when it changes. Not called on WebViews too old to
+   * run scripts inside the YouTube frame.
+   */
+  fun onVideoSizeChange(youTubePlayer: YouTubePlayer, width: Int, height: Int) {}
 }

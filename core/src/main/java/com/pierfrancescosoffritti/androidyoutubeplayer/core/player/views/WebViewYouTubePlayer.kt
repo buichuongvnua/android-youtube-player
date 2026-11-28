@@ -20,6 +20,7 @@ import androidx.webkit.WebViewFeature
 import com.pierfrancescosoffritti.androidyoutubeplayer.R
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.BooleanProvider
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.PlayerConstants
+import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.VolumeBoost
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayer
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayerBridge
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.player.YouTubePlayerCallbacks
@@ -77,6 +78,8 @@ private class YouTubePlayerImpl(
   override fun setPlaybackRate(playbackRate: PlayerConstants.PlaybackRate) = webView.invoke("setPlaybackRate", playbackRate.toFloat())
   override fun setPlaybackQuality(quality: String) = webView.invoke("setPlaybackQuality", quality)
   override fun setClosedCaptionsEnabled(enabled: Boolean) = webView.invoke("setClosedCaptionsEnabled", enabled)
+  override fun setVolumeBoost(percent: Int) =
+    webView.invoke("setVolumeBoost", percent.coerceIn(VolumeBoost.LEVELS.first(), VolumeBoost.LEVELS.last()))
   override fun addListener(listener: YouTubePlayerListener) = synchronized(lock) { listeners.add(listener) }
   override fun removeListener(listener: YouTubePlayerListener) = synchronized(lock) { listeners.remove(listener) }
 
@@ -164,7 +167,14 @@ internal class WebViewYouTubePlayer constructor(
   fun addListener(listener: YouTubePlayerListener) = _youTubePlayer.addListener(listener)
   fun removeListener(listener: YouTubePlayerListener) = _youTubePlayer.removeListener(listener)
 
+  /** See [YouTubePlayerView.setOnRendererGoneListener]. */
+  internal var onRendererGone: (() -> Unit)? = null
+  private var isDestroyed = false
+
   override fun destroy() {
+    // Also destroyed when the renderer dies, and then again when the host releases the view.
+    if (isDestroyed) return
+    isDestroyed = true
     watchPageFallback.close()
     _youTubePlayer.release()
     super.destroy()
@@ -186,11 +196,13 @@ internal class WebViewYouTubePlayer constructor(
       .replace("<<injectedPlayerVars>>", playerOptions.toString())
 
     // must be registered before the page is loaded
-    injectQualityScript()
+    injectFrameScripts()
     loadDataWithBaseURL(playerOptions.getOrigin(), htmlPage, "text/html", "utf-8", null)
 
     webViewClient = object : WebViewClient() {
       override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        // The host goes first, so it can note what was playing before the pause below.
+        onRendererGone?.invoke()
         _youTubePlayer.getListeners().forEach { it.onStateChange(_youTubePlayer, PlayerConstants.PlayerState.PAUSED) }
         (view.parent as? ViewGroup)?.removeView(view)
         view.destroy()
@@ -218,14 +230,32 @@ internal class WebViewYouTubePlayer constructor(
     }
   }
 
-  private fun injectQualityScript() {
-    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+  private var areFrameScriptsInjected = false
 
-    WebViewCompat.addDocumentStartJavaScript(
-      this,
-      readHTMLFromUTF8File(resources.openRawResource(R.raw.ayp_quality_frame)),
-      setOf("https://www.youtube.com", "https://www.youtube-nocookie.com")
-    )
+  /** Scripts for what only works from inside the YouTube frame: quality and volume boost. */
+  private fun injectFrameScripts() {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+    // The player can be initialized again (e.g. after the network returns); a script registered
+    // twice would run twice in each frame, and only one copy can take over the video's sound.
+    if (areFrameScriptsInjected) return
+    areFrameScriptsInjected = true
+
+    listOf(R.raw.ayp_quality_frame, R.raw.ayp_volume_frame).forEach { script ->
+      WebViewCompat.addDocumentStartJavaScript(
+        this,
+        readHTMLFromUTF8File(resources.openRawResource(script)),
+        setOf("https://www.youtube.com", "https://www.youtube-nocookie.com")
+      )
+    }
+  }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    // A player created while the app is in background (replacing a dead one) must count as visible
+    // too, or YouTube does not start playing.
+    if (isBackgroundPlaybackEnabled && windowVisibility != View.VISIBLE) {
+      super.onWindowVisibilityChanged(View.VISIBLE)
+    }
   }
 
   override fun onWindowVisibilityChanged(visibility: Int) {

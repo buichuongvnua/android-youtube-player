@@ -8,15 +8,18 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.GestureDetector
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.RelativeLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.pierfrancescosoffritti.androidyoutubeplayer.core.customui.menu.YouTubePlayerMenu
@@ -33,6 +36,15 @@ open class DefaultPlayerUiController(
   private val youTubePlayerView: YouTubePlayerView,
   private val youTubePlayer: YouTubePlayer
 ) : PlayerUiController {
+
+  private companion object {
+    const val SEEK_STEP_SECONDS = 10
+    /** Double taps closer together than this add up in the on-screen label. */
+    const val SEEK_REPEAT_WINDOW_MS = 1_200L
+    /** How long a seek the player has not reported yet is still taken as the current position. */
+    const val PENDING_SEEK_TIMEOUT_MS = 5_000L
+    const val FEEDBACK_DURATION_MS = 800L
+  }
 
   val rootView: View = View.inflate(youTubePlayerView.context, R.layout.ayp_default_player_ui, null)
 
@@ -72,6 +84,12 @@ open class DefaultPlayerUiController(
 
   private val rewindFeedback: LinearLayout = rootView.findViewById(R.id.rewind_feedback_container)
   private val forwardFeedback: LinearLayout = rootView.findViewById(R.id.forward_feedback_container)
+  private val rewindFeedbackText: TextView = rootView.findViewById(R.id.rewind_feedback_text)
+  private val forwardFeedbackText: TextView = rootView.findViewById(R.id.forward_feedback_text)
+  private val hideRewindFeedback = Runnable { fadeOutFeedback(rewindFeedback) }
+  private val hideForwardFeedback = Runnable { fadeOutFeedback(forwardFeedback) }
+  private val holdSpeedIndicator: View = rootView.findViewById(R.id.hold_speed_indicator)
+  private val volumeBoostButton: TextView = rootView.findViewById(R.id.volume_boost_button)
 
   private val youtubePlayerSeekBar: YouTubePlayerSeekBar =
     rootView.findViewById(R.id.youtube_player_seekbar)
@@ -126,10 +144,22 @@ open class DefaultPlayerUiController(
   var isLocked = false
 
   private var currentSecond: Float = 0f
+  private var videoDuration: Float = 0f
+  private var isVideoPlaying = false
+
+  private var pendingSeekSecond: Float? = null
+  private var lastDoubleTapSeekAt = 0L
+  private var seekDirection = 0
+  private var seekedSeconds = 0
+
+  private var holdSpeedListener: ((Boolean) -> Boolean)? = null
+  private var isHoldingSpeed = false
+  private var onVolumeBoostButtonClickListener: View.OnClickListener? = null
 
   private val youTubePlayerStateListener = object : AbstractYouTubePlayerListener() {
     override fun onStateChange(youTubePlayer: YouTubePlayer, state: PlayerConstants.PlayerState) {
       updateState(state)
+      isVideoPlaying = state === PlayerConstants.PlayerState.PLAYING
 
       if (state === PlayerConstants.PlayerState.PLAYING || state === PlayerConstants.PlayerState.PAUSED || state === PlayerConstants.PlayerState.VIDEO_CUED) {
         panel.setBackgroundColor(ContextCompat.getColor(panel.context, android.R.color.transparent))
@@ -165,7 +195,13 @@ open class DefaultPlayerUiController(
       }
     }
 
+    override fun onVideoDuration(youTubePlayer: YouTubePlayer, duration: Float) {
+      videoDuration = duration
+    }
+
     override fun onVideoId(youTubePlayer: YouTubePlayer, videoId: String) {
+      pendingSeekSecond = null
+      videoDuration = 0f
       youTubeButton.setOnClickListener {
         val intent = Intent(
           Intent.ACTION_VIEW,
@@ -181,6 +217,7 @@ open class DefaultPlayerUiController(
 
     override fun onCurrentSecond(youTubePlayer: YouTubePlayer, second: Float) {
       currentSecond = second
+      pendingSeekSecond?.let { if (kotlin.math.abs(second - it) < 1.5f) pendingSeekSecond = null }
     }
   }
 
@@ -216,7 +253,10 @@ open class DefaultPlayerUiController(
     youTubePlayer.addListener(youTubePlayerStateListener)
 
     youtubePlayerSeekBar.youtubePlayerSeekBarListener = object : YouTubePlayerSeekBarListener {
-      override fun seekTo(time: Float) = youTubePlayer.seekTo(time)
+      override fun seekTo(time: Float) {
+        pendingSeekSecond = null
+        youTubePlayer.seekTo(time)
+      }
     }
 
     val gestureDetector = android.view.GestureDetector(panel.context, object : android.view.GestureDetector.SimpleOnGestureListener() {
@@ -236,15 +276,15 @@ open class DefaultPlayerUiController(
         val touchX = e.x
 
         if (touchX < viewWidth * 0.35) {
-          // Seek backward 10 seconds
-          if (!isLiveVideo) youTubePlayer.seekTo(currentSecond - 10f)
-          animateFeedback(rewindFeedback)
+          seekByDoubleTap(-1)
         } else if (touchX > viewWidth * 0.65) {
-          // Seek forward 10 seconds
-          if (!isLiveVideo) youTubePlayer.seekTo(currentSecond + 10f)
-          animateFeedback(forwardFeedback)
+          seekByDoubleTap(1)
         }
         return true
+      }
+
+      override fun onLongPress(e: MotionEvent) {
+        if (!isDragging) startHoldSpeed()
       }
 
       override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
@@ -280,12 +320,17 @@ open class DefaultPlayerUiController(
       }
     })
 
-    panel.setOnTouchListener { _, event ->
+    // The visible controls cover the panel, and a seek makes them appear while the video buffers,
+    // so both take the same gestures: otherwise only the first double tap would seek.
+    val gestureListener = View.OnTouchListener { _, event ->
       gestureDetector.onTouchEvent(event)
+      if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+        endHoldSpeed()
+      }
       true
     }
-
-    controlsContainer.setOnClickListener { fadeControlsContainer.toggleVisibility() }
+    panel.setOnTouchListener(gestureListener)
+    controlsContainer.setOnTouchListener(gestureListener)
     playPauseButton.setOnClickListener { onPlayButtonPressed() }
     fullscreenButton.setOnClickListener { onFullscreenButtonListener.onClick(fullscreenButton) }
     arrowDownButton.setOnClickListener { onArrowDownButtonClickListener.onClick(arrowDownButton) }
@@ -294,25 +339,91 @@ open class DefaultPlayerUiController(
     settingsButton.setOnClickListener { onSettingsButtonClickListener?.onClick(settingsButton) }
     qualityButton.setOnClickListener { onQualityButtonClickListener?.onClick(qualityButton) }
     speedButton.setOnClickListener { onSpeedButtonClickListener?.onClick(speedButton) }
+    volumeBoostButton.setOnClickListener { onVolumeBoostButtonClickListener?.onClick(volumeBoostButton) }
+    ContextCompat.getDrawable(volumeBoostButton.context, R.drawable.ayp_ic_volume_up)?.mutate()?.let { icon ->
+      val size = (16 * volumeBoostButton.resources.displayMetrics.density).toInt()
+      icon.setBounds(0, 0, size, size)
+      icon.setTint(Color.WHITE)
+      volumeBoostButton.setCompoundDrawables(icon, null, null, null)
+    }
   }
 
-  private fun animateFeedback(view: View) {
-      view.visibility = View.VISIBLE
-      view.alpha = 0f
-      view.animate()
-          .alpha(1f)
-          .setDuration(200)
-          .setListener(null)
-          .withEndAction {
-              view.postDelayed({
-                  view.animate()
-                      .alpha(0f)
-                      .setDuration(200)
-                      .withEndAction { view.visibility = View.GONE }
-                      .start()
-              }, 400)
-          }
-          .start()
+  private fun seekByDoubleTap(direction: Int) {
+    val now = SystemClock.uptimeMillis()
+    val sinceLast = now - lastDoubleTapSeekAt
+    // Right after a seek the player still reports the old time, so add to where it is heading.
+    val from = pendingSeekSecond?.takeIf { sinceLast < PENDING_SEEK_TIMEOUT_MS } ?: currentSecond
+    var target = (from + direction * SEEK_STEP_SECONDS).coerceAtLeast(0f)
+    if (videoDuration > 0f) target = target.coerceAtMost(videoDuration)
+    seekedSeconds = if (direction == seekDirection && sinceLast < SEEK_REPEAT_WINDOW_MS) {
+      seekedSeconds + SEEK_STEP_SECONDS
+    } else {
+      SEEK_STEP_SECONDS
+    }
+    seekDirection = direction
+    lastDoubleTapSeekAt = now
+    pendingSeekSecond = target
+    youTubePlayer.seekTo(target)
+
+    if (direction < 0) {
+      rewindFeedbackText.text = "-${seekedSeconds}s"
+      animateFeedback(rewindFeedback, hideRewindFeedback, forwardFeedback, hideForwardFeedback)
+    } else {
+      forwardFeedbackText.text = "+${seekedSeconds}s"
+      animateFeedback(forwardFeedback, hideForwardFeedback, rewindFeedback, hideRewindFeedback)
+    }
+  }
+
+  private fun startHoldSpeed() {
+    if (isHoldingSpeed || isLocked || isLiveVideo || !isVideoPlaying) return
+    if (holdSpeedListener?.invoke(true) != true) return
+    isHoldingSpeed = true
+    holdSpeedIndicator.visibility = View.VISIBLE
+    panel.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+  }
+
+  private fun endHoldSpeed() {
+    if (!isHoldingSpeed) return
+    isHoldingSpeed = false
+    holdSpeedIndicator.visibility = View.GONE
+    holdSpeedListener?.invoke(false)
+  }
+
+  /**
+   * Press and hold on the video: called with true when it starts and false when the finger lifts.
+   * Return false from the start call if holding should do nothing (e.g. already playing at 2x).
+   */
+  fun setHoldSpeedListener(listener: (holding: Boolean) -> Boolean) {
+    holdSpeedListener = listener
+  }
+
+  /** The volume boost button is only shown once a listener is set. */
+  fun setVolumeBoostButtonClickListener(listener: View.OnClickListener): PlayerUiController {
+    onVolumeBoostButtonClickListener = listener
+    volumeBoostButton.visibility = qualityButton.visibility
+    return this
+  }
+
+  fun setVolumeBoostLabel(label: String, isBoosted: Boolean = false) {
+    volumeBoostButton.text = label
+    volumeBoostButton.setTextColor(if (isBoosted) 0xFFFF5252.toInt() else Color.WHITE)
+  }
+
+  private fun animateFeedback(view: View, hide: Runnable, other: View, hideOther: Runnable) {
+    other.removeCallbacks(hideOther)
+    other.animate().cancel()
+    other.visibility = View.GONE
+
+    view.removeCallbacks(hide)
+    view.animate().cancel()
+    if (view.visibility != View.VISIBLE) view.alpha = 0f
+    view.visibility = View.VISIBLE
+    view.animate().alpha(1f).setDuration(200).withEndAction(null).start()
+    view.postDelayed(hide, FEEDBACK_DURATION_MS)
+  }
+
+  private fun fadeOutFeedback(view: View) {
+    view.animate().alpha(0f).setDuration(200).withEndAction { view.visibility = View.GONE }.start()
   }
 
   override fun showVideoTitle(show: Boolean): PlayerUiController {
@@ -392,6 +503,8 @@ open class DefaultPlayerUiController(
     isQuickControlsEnabled = show
     qualityButton.visibility = if (show) View.VISIBLE else View.GONE
     speedButton.visibility = if (show) View.VISIBLE else View.GONE
+    volumeBoostButton.visibility =
+      if (show && onVolumeBoostButtonClickListener != null) View.VISIBLE else View.GONE
     extraViewsContainer.visibility = if (show || isMenuButtonEnabled) View.VISIBLE else View.GONE
     settingsButton.visibility = if (show || isMenuButtonEnabled) View.VISIBLE else View.GONE
     return this
@@ -636,6 +749,45 @@ open class DefaultPlayerUiController(
     }
     fullscreenButton.setImageResource(iconRes)
     fullscreenButton.clearColorFilter()
+  }
+
+  /**
+   * A narrow fullscreen has no room for the title next to the buttons: they move to their own row
+   * under it. [topInsetPx] keeps the header clear of a camera cutout.
+   */
+  fun setPortraitFullscreen(portrait: Boolean, topInsetPx: Int) {
+    val title = videoTitle.layoutParams as RelativeLayout.LayoutParams
+    val author = rootView.findViewById<View>(R.id.video_author)
+    val authorParams = author.layoutParams as RelativeLayout.LayoutParams
+    val buttons = extraViewsContainer.layoutParams as RelativeLayout.LayoutParams
+    if (portrait) {
+      title.removeRule(RelativeLayout.START_OF)
+      authorParams.removeRule(RelativeLayout.START_OF)
+      buttons.removeRule(RelativeLayout.ALIGN_PARENT_TOP)
+      buttons.addRule(RelativeLayout.BELOW, R.id.video_author)
+    } else {
+      buttons.removeRule(RelativeLayout.BELOW)
+      buttons.addRule(RelativeLayout.ALIGN_PARENT_TOP)
+      title.addRule(RelativeLayout.START_OF, R.id.extra_views_container)
+      authorParams.addRule(RelativeLayout.START_OF, R.id.extra_views_container)
+    }
+    videoTitle.layoutParams = title
+    author.layoutParams = authorParams
+    extraViewsContainer.layoutParams = buttons
+    controlsContainer.setPadding(0, if (portrait) topInsetPx else 0, 0, 0)
+    // The bottom row has no room for the label.
+    rootView.findViewById<View>(R.id.more_video_label).visibility = if (portrait) View.GONE else View.VISIBLE
+    // Previous, play, next and lock share one row: pull them together so it fits a narrow screen.
+    val density = lockButton.resources.displayMetrics.density
+    listOf(customActionLeft, customActionRight).forEach { button ->
+      val params = button.layoutParams as RelativeLayout.LayoutParams
+      val margin = ((if (portrait) 20 else 32) * density).toInt()
+      params.setMargins(margin, margin, margin, margin)
+      button.layoutParams = params
+    }
+    val lock = lockButton.layoutParams as RelativeLayout.LayoutParams
+    lock.marginEnd = ((if (portrait) 16 else 24) * density).toInt()
+    lockButton.layoutParams = lock
   }
 
   private fun showVbOverlay(isBrightness: Boolean, level: Float) {

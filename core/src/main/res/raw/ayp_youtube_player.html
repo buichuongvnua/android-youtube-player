@@ -284,6 +284,21 @@
       }
     }
 
+    // Volume above 100% is handled by ayp_volume_frame.js, injected into the YouTube frame.
+    var desiredVolumeBoost = 100;
+
+    function setVolumeBoost(percent) {
+      desiredVolumeBoost = percent;
+      sendVolumeBoostToFrame();
+    }
+
+    function sendVolumeBoostToFrame() {
+      var iframe = document.querySelector('iframe');
+      if (iframe && iframe.contentWindow) {
+        iframe.contentWindow.postMessage({ ayp: 'setVolumeBoost', percent: desiredVolumeBoost }, '*');
+      }
+    }
+
     window.addEventListener('message', function(event) {
       var iframe = document.querySelector('iframe');
       if (!iframe || event.source !== iframe.contentWindow) return;
@@ -291,8 +306,12 @@
 
       var data = event.data;
       if (!data) return;
-      if (data.ayp === 'qualityFrameReady') {
+      if (data.ayp === 'volumeFrameReady') {
+        sendVolumeBoostToFrame();
+      } else if (data.ayp === 'qualityFrameReady') {
         sendQualityToFrame();
+      } else if (data.ayp === 'videoSize') {
+        YouTubePlayerBridge.sendVideoSize(Number(data.width) || 0, Number(data.height) || 0);
       } else if (data.ayp === 'qualityState') {
         YouTubePlayerBridge.sendAvailableQualities(JSON.stringify(data.qualities), String(data.active || ''));
       }

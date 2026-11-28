@@ -211,6 +211,13 @@ class YouTubePlayerView(
     listener: EmbedFallbackListener? = null
   ) = legacyTubePlayerView.setEmbedFallback(enabled, timeoutMs, listener)
 
+  /**
+   * Called when the WebView's renderer process dies (crash, or the system reclaiming memory).
+   * This view cannot play anything after that: release it and create a new one.
+   * Don't release it from inside the listener.
+   */
+  fun setOnRendererGoneListener(listener: () -> Unit) = legacyTubePlayerView.setOnRendererGoneListener(listener)
+
   override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
     when (event) {
       Lifecycle.Event.ON_RESUME -> onResume()
@@ -260,9 +267,10 @@ class YouTubePlayerView(
 
   @Suppress("SameParameterValue")
   private fun setLayoutParams(targetWidth: Int, targetHeight: Int) {
-    layoutParams = layoutParams.apply {
-      width = targetWidth
-      height = targetHeight
-    }
+    // No params yet while the view is not in a parent; the parent's params come when it is added.
+    val params = layoutParams ?: return
+    params.width = targetWidth
+    params.height = targetHeight
+    layoutParams = params
   }
 }

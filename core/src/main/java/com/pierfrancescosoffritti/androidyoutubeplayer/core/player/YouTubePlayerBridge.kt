@@ -107,6 +107,14 @@ class YouTubePlayerBridge(private val youTubePlayerOwner: YouTubePlayerBridgeCal
   }
 
   @JavascriptInterface
+  fun sendVideoSize(width: Int, height: Int) {
+    if (width <= 0 || height <= 0) return
+    mainThreadHandler.post {
+      youTubePlayerOwner.listeners.forEach { it.onVideoSizeChange(youTubePlayerOwner.getInstance(), width, height) }
+    }
+  }
+
+  @JavascriptInterface
   fun sendPlaybackRateChange(rate: String) {
     val playbackRate = parsePlaybackRate(rate)
 

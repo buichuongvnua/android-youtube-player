@@ -208,6 +208,10 @@ internal class LegacyYouTubePlayerView(
   fun setEmbedFallback(enabled: Boolean, timeoutMs: Long, listener: EmbedFallbackListener?) =
     webViewYouTubePlayer.setEmbedFallback(enabled, timeoutMs, listener)
 
+  fun setOnRendererGoneListener(listener: () -> Unit) {
+    webViewYouTubePlayer.onRendererGone = listener
+  }
+
   fun enableBackgroundPlayback(enable: Boolean) {
     webViewYouTubePlayer.isBackgroundPlaybackEnabled = enable
   }
