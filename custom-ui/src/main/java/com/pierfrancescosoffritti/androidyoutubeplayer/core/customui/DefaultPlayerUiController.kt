@@ -44,6 +44,10 @@ open class DefaultPlayerUiController(
     /** How long a seek the player has not reported yet is still taken as the current position. */
     const val PENDING_SEEK_TIMEOUT_MS = 5_000L
     const val FEEDBACK_DURATION_MS = 800L
+    /** How long YouTube keeps its own title, logo and "more videos" on the video after it starts playing. */
+    const val YOUTUBE_CHROME_AFTER_PLAY_MS = 6_000L
+    /** A video still not started after this long will not start by itself: the play button shows. */
+    const val STUCK_UNSTARTED_MS = 8_000L
   }
 
   val rootView: View = View.inflate(youTubePlayerView.context, R.layout.ayp_default_player_ui, null)
@@ -156,8 +160,105 @@ open class DefaultPlayerUiController(
   private var isHoldingSpeed = false
   private var onVolumeBoostButtonClickListener: View.OnClickListener? = null
 
+  /**
+   * YouTube draws its own title, channel, logo and "more videos" on the video whenever it is not
+   * playing, and for a few seconds after it starts. Meanwhile only the back and fullscreen buttons
+   * (and play when it is stopped) are shown, so ours do not lie on top of it; a tap shows them all.
+   */
+  var isCompactWhileYouTubeChrome = true
+    set(value) {
+      field = value
+      updateCompact()
+    }
+  private var youTubeState = PlayerConstants.PlayerState.UNKNOWN
+  private var isYouTubeChromeShown = true
+  private var isRevealedByUser = false
+  private var isCompact = false
+  private val hiddenByCompact = HashMap<View, BooleanArray>()
+  private val hideYouTubeChrome = Runnable {
+    isYouTubeChromeShown = false
+    isRevealedByUser = false
+    updateCompact()
+  }
+
+  private fun onYouTubeChromeState(state: PlayerConstants.PlayerState) {
+    if (state == youTubeState) return
+    youTubeState = state
+    rootView.removeCallbacks(hideYouTubeChrome)
+    isYouTubeChromeShown = true
+    if (state == PlayerConstants.PlayerState.PLAYING) rootView.postDelayed(hideYouTubeChrome, YOUTUBE_CHROME_AFTER_PLAY_MS)
+    // Every change (pause, play, a seek by dragging or double tap) brings YouTube's overlay back:
+    // what the user opened closes with it.
+    isRevealedByUser = false
+    updateCompact()
+  }
+
+  private fun updateCompact() {
+    isCompact = isCompactWhileYouTubeChrome && isYouTubeChromeShown && !isRevealedByUser
+    val keep = mutableSetOf<View>(arrowDownButton, fullscreenButton, progressBar, lockButton, rewindFeedback, forwardFeedback)
+    if (youTubeState != PlayerConstants.PlayerState.PLAYING) keep += playPauseButton
+    applyCompact(controlsContainer as android.view.ViewGroup, keep)
+  }
+
+  private fun applyCompact(group: android.view.ViewGroup, keep: Set<View>) {
+    for (i in 0 until group.childCount) {
+      val child = group.getChildAt(i)
+      when {
+        child in keep -> setHiddenByCompact(child, false)
+        child is android.view.ViewGroup && keep.any { it.isDescendantOf(child) } -> {
+          setHiddenByCompact(child, false)
+          applyCompact(child, keep)
+        }
+        else -> setHiddenByCompact(child, isCompact)
+      }
+    }
+  }
+
+  private fun View.isDescendantOf(group: android.view.ViewGroup): Boolean {
+    var parent = parent
+    while (parent != null) {
+      if (parent === group) return true
+      parent = parent.parent
+    }
+    return false
+  }
+
+  /** Hidden by alpha, not visibility, which the app sets itself; it takes no touches meanwhile. */
+  private fun setHiddenByCompact(view: View, hidden: Boolean) {
+    if (hidden == (view in hiddenByCompact)) return
+    view.animate().cancel()
+    view.animate().alpha(if (hidden) 0f else 1f).setDuration(200).setListener(null).start()
+    setTouchable(view, !hidden)
+    if (hidden) hiddenByCompact[view] = BooleanArray(0) else hiddenByCompact.remove(view)
+  }
+
+  private val touchState = HashMap<View, BooleanArray>()
+
+  private fun setTouchable(view: View, touchable: Boolean) {
+    if (touchable) {
+      touchState.remove(view)?.let {
+        view.isEnabled = it[0]
+        view.isClickable = it[1]
+        view.isLongClickable = it[2]
+      }
+    } else if (view !in touchState) {
+      touchState[view] = booleanArrayOf(view.isEnabled, view.isClickable, view.isLongClickable)
+      view.isEnabled = false
+      view.isClickable = false
+      view.isLongClickable = false
+    }
+    if (view is android.view.ViewGroup) for (i in 0 until view.childCount) setTouchable(view.getChildAt(i), touchable)
+  }
+
+  private val showPlayWhenStuck = Runnable {
+    progressBar.visibility = View.GONE
+    if (isPlayPauseButtonEnabled) playPauseButton.visibility = View.VISIBLE
+  }
+
   private val youTubePlayerStateListener = object : AbstractYouTubePlayerListener() {
     override fun onStateChange(youTubePlayer: YouTubePlayer, state: PlayerConstants.PlayerState) {
+      rootView.removeCallbacks(showPlayWhenStuck)
+      onYouTubeChromeState(state)
       updateState(state)
       isVideoPlaying = state === PlayerConstants.PlayerState.PLAYING
 
@@ -188,9 +289,12 @@ open class DefaultPlayerUiController(
           customActionRight.visibility = View.GONE
         }
 
+        // A video that is loading starts here: a spinner says so, not a play button on black.
+        // Only if it never starts (autoplay refused) does the play button come.
         if (state === PlayerConstants.PlayerState.UNSTARTED) {
-          progressBar.visibility = View.GONE
-          if (isPlayPauseButtonEnabled) playPauseButton.visibility = View.VISIBLE
+          progressBar.visibility = View.VISIBLE
+          if (isPlayPauseButtonEnabled) playPauseButton.visibility = View.INVISIBLE
+          rootView.postDelayed(showPlayWhenStuck, STUCK_UNSTARTED_MS)
         }
       }
     }
@@ -200,6 +304,9 @@ open class DefaultPlayerUiController(
     }
 
     override fun onVideoId(youTubePlayer: YouTubePlayer, videoId: String) {
+      isYouTubeChromeShown = true
+      isRevealedByUser = false
+      updateCompact()
       pendingSeekSecond = null
       videoDuration = 0f
       youTubeButton.setOnClickListener {
@@ -245,6 +352,7 @@ open class DefaultPlayerUiController(
     (liveVideoIndicator.parent as? android.view.ViewGroup)?.removeView(liveVideoIndicator)
     youtubePlayerSeekBar.addViewToHeader(liveVideoIndicator)
     youtubePlayerSeekBar.addViewToHeader(fullscreenButton)
+    updateCompact()
   }
 
   private fun initClickListeners() {
@@ -288,6 +396,12 @@ open class DefaultPlayerUiController(
       }
 
       override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+        if (isCompact && !fadeControlsContainer.isDisabled) {
+          isRevealedByUser = true
+          updateCompact()
+          fadeControlsContainer.setVisible(true)
+          return true
+        }
         fadeControlsContainer.toggleVisibility()
         return true
       }
